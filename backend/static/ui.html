@@ -140,7 +140,7 @@ kbd{font:12px ui-monospace,Menlo,monospace;background:#2a2f35;border:1px solid #
   <div class="small" id="engineInfo"></div>
   <div class="row"><button id="btnSelftest">Проверить модель</button></div>
   <div class="row"><input id="keyAnth" type="password" placeholder="Ключ Anthropic API (необязательно)" style="flex:1"><button id="btnKey">Сохранить</button></div>
-  <div class="small">Без ключа ответы идут через Claude Code на твоей подписке. С ключом — напрямую через API (Haiku 5.5 / Sonnet 5.5); если API упадёт, ассистент сам переключится на подписку.</div>
+  <div class="small">Codex использует вход через ChatGPT (codex login). Для быстрых ответов выбери GPT-6.2 Sol и дождись зелёного индикатора.</div>
 
   <h3>Звук</h3>
   <div class="row"><label>Голос преподавателя:</label>
@@ -283,6 +283,7 @@ function renderStatus(){
   const m=(En.models||[]).find(x=>x.id===En.model); const cc=En.cc||{};
   let llmDot='warn', llmLbl=m?m.label.split(' — ')[0]:(En.model||'нет модели');
   if(En.provider==='none'){ llmDot='err'; llmLbl='Нет модели'; }
+  else if(En.provider==='codex'){ llmDot=En.warm?'ok':(En.warm_error?'err':'warn'); if(llmDot==='warn') llmLbl+=' (прогрев…)'; }
   else if(En.provider==='claude-code'){ llmDot = cc.ready>0?'ok':(cc.error?'err':'warn'); if(!cc.ready && !cc.error) llmLbl+=' (запуск…)'; }
   else if(En.provider==='anthropic'){ llmDot = En.warm?'ok':(En.warm_error?'err':'warn'); }
   else llmDot='ok';
@@ -298,7 +299,8 @@ function renderStatus(){
   else labs.forEach((l,i)=>{ const b=document.createElement('button'); b.textContent=l.name; b.title='⌃⇧'+(i+1); if(i===C.pack.active) b.className='on'; b.onclick=()=>post('/lab',{index:i}); box.appendChild(b); });
   // баннеры
   const bn=[];
-  if(En.provider==='none') bn.push(['err','Нет модели для ответов. Войди в Claude Code (в Терминале: <kbd>claude</kbd> → /login) или вставь ключ Anthropic в ⚙.','']);
+  if(En.provider==='codex' && En.warm_error) bn.push(['err','Codex: '+esc(En.warm_error),'']);
+  if(En.provider==='none') bn.push(['err','Нет модели для ответов. Войди в Codex (codex login), Claude Code (в Терминале: <kbd>claude</kbd> → /login) или вставь ключ Anthropic в ⚙.','']);
   if(En.provider==='claude-code' && cc.error && !cc.ready) bn.push(['err','Claude Code не запустился: '+esc(cc.error)+'. Проверь вход: в Терминале <kbd>claude</kbd> → /login.','']);
   if(En.provider==='anthropic' && En.warm_error) bn.push(['warn','Claude API: '+esc(En.warm_error)+' — отвечаю через подписку.','']);
   if(!ST.deepgram) bn.push(['err','Нет ключа Deepgram — распознавание речи не работает. Вопросы можно писать вручную внизу.','']);

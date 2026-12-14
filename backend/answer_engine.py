@@ -2,12 +2,13 @@
 Движок ответов v2: быстрые подсказки по контексту (шпаргалки, ноутбуки, резюме).
 
 Провайдеры:
+- codex — временный потоковый диалог через локальный app-server.
 - anthropic — Claude через официальный SDK (Haiku 5.5 по умолчанию, Sonnet 5.5 — «умнее»).
   Контекст кладётся во второй блок system с cache_control (TTL 1 час) и прогревается
   запросом max_tokens=0, поэтому первый токен приходит быстро даже на 50–60 тыс. токенов контекста.
 - openai — запасной вариант (gpt-4.1-mini): если ключа Anthropic нет или Claude недоступен.
 
-Каждый запрос одноходовый: в user-сообщении — последние реплики разговора и текущий вопрос,
+В режиме API каждый запрос одноходовый: в user-сообщении — последние реплики разговора и текущий вопрос,
 поэтому кэш system-префикса никогда не сбивается историей.
 """
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import time
 from dataclasses import dataclass, field
 from typing import AsyncGenerator, Optional
@@ -22,6 +24,7 @@ from typing import AsyncGenerator, Optional
 import anthropic
 from openai import AsyncOpenAI
 
+from codex_engine import CODEX_MODELS, CodexSession
 from cc_engine import CC_MODELS, ClaudeCodePool
 
 logger = logging.getLogger(__name__)
@@ -98,12 +101,17 @@ class AnswerEngine:
         self.anthropic_key = anthropic_key or ""
         self.openai_key = openai_key or ""
         self.cc = cc_pool
+        self.codex_available = bool(shutil.which("codex"))
+        self.sessions: dict[str, CodexSession] = {}
+        self.warmups: dict[str, asyncio.Task] = {}
         self._claude: anthropic.AsyncAnthropic | None = None
         self._openai: AsyncOpenAI | None = None
         self._build_clients()
         self.ctx = ContextBundle()
         if self.anthropic_key:
             prov, model = "anthropic", "claude-haiku-5-5"
+        elif self.codex_available:
+            prov, model = "codex", "gpt-6.2-sol"
         elif self.cc and self.cc.available:
             prov, model = "claude-code", "cc-haiku"
         elif self.openai_key:
@@ -140,7 +148,9 @@ class AnswerEngine:
         self.state.warm = False
 
     def set_model(self, model: str):
-        if model in ANTHROPIC_MODELS:
+        if model in CODEX_MODELS:
+            self.state.provider = "codex"
+        elif model in ANTHROPIC_MODELS:
             self.state.provider = "anthropic"
         elif model in CC_MODELS:
             self.state.provider = "claude-code"
@@ -157,6 +167,8 @@ class AnswerEngine:
 
     def available_models(self) -> list[dict]:
         out = []
+        for m, label in CODEX_MODELS.items():
+            out.append({"id": m, "label": label, "provider": "codex", "available": self.codex_available})
         for m, (_alias, label) in CC_MODELS.items():
             out.append({"id": m, "label": label, "provider": "claude-code", "available": bool(self.cc and self.cc.available)})
         for m, label in ANTHROPIC_MODELS.items():
@@ -216,8 +228,39 @@ class AnswerEngine:
                 uniq.append(p)
         return uniq
 
-    async def apply(self) -> dict:
+    async def close_codex(self):
+        tasks, self.warmups = self.warmups, {}
+        sessions, self.sessions = self.sessions, {}
+        for task in tasks.values():
+            task.cancel()
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
+        await asyncio.gather(*(session.close() for session in sessions.values()))
+
+    async def _warm_codex(self, session):
+        try:
+            async for _ in session.stream("Проверка соединения. Ответь только ОК."):
+                pass
+        except Exception as exc:
+            logger.warning("Прогрев Codex: %s", exc)
+
+
+    async def apply(self, extra_contexts=()) -> dict:
         """Применить текущие материалы и модель: прогреть кэш / перезапустить процессы."""
+        self.state.warm_error = ""
+        if self.state.provider == "codex":
+            self.state.warm = False
+            contexts = {ctx.title: ctx for ctx in (self.ctx, *extra_contexts)}
+            if any(key not in contexts or session.model != self.state.model
+                   or session.materials != contexts[key].text
+                   for key, session in self.sessions.items()):
+                await self.close_codex()
+            for key, ctx in contexts.items():
+                if key not in self.sessions:
+                    session = CodexSession(self.state.model, ctx.rules(), ctx.text)
+                    self.sessions[key] = session
+                    self.warmups[key] = asyncio.create_task(self._warm_codex(session))
+            return {"status": "starting", "provider": "codex"}
+        await self.close_codex()
         if self.cc and self.cc.available:
             cc_model = self.state.model if self.state.model in CC_MODELS else "cc-haiku"
             # пул подписки держим тёплым всегда: он же запасной вариант для API
@@ -278,7 +321,11 @@ class AnswerEngine:
         """Поток текста ответа. Если провайдер упал до первого токена — пробуем следующий."""
         user_text = self.build_user_text(question, dialogue, previous_hint, note)
         chain = [self.state.provider] + [p for p in ("claude-code", "anthropic", "openai") if p != self.state.provider]
+        if self.state.provider == "codex":
+            chain = ["codex"]
         chain = [p for p in chain if self._provider_ready(p)]
+        if not chain and self.state.provider == "codex":
+            raise RuntimeError("Установи Codex CLI и выполни codex login")
         if not chain:
             raise RuntimeError("Нет рабочей модели: войди в Claude Code (claude /login) или вставь ключ Anthropic в настройках.")
         t0 = time.perf_counter()
@@ -306,6 +353,8 @@ class AnswerEngine:
         raise RuntimeError(last_msg or "все модели недоступны")
 
     def _provider_ready(self, prov: str) -> bool:
+        if prov == "codex":
+            return self.codex_available
         if prov == "anthropic":
             return self._claude is not None
         if prov == "claude-code":
@@ -315,7 +364,16 @@ class AnswerEngine:
         return False
 
     async def _stream_provider(self, prov: str, user_text: str, screenshot_b64: str | None):
-        if prov == "anthropic":
+        if prov == "codex":
+            session = self.sessions[self.ctx.title]
+            try:
+                async for ch in session.stream(user_text, screenshot_b64):
+                    yield ch
+            finally:
+                if self.sessions.get(self.ctx.title) is session:
+                    self.state.warm = session.thread is not None
+                    self.state.warm_error = session.error
+        elif prov == "anthropic":
             async for ch in self._stream_claude(user_text, screenshot_b64):
                 yield ch
         elif prov == "claude-code":

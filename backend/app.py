@@ -153,8 +153,26 @@ class App:
             except ValueError:
                 pass
         await bus.emit("context", self.context_info())
-        info = await self.engine.apply()
+        await self.apply_engine()
+
+    async def apply_engine(self):
+        extra = []
+        if self.engine.state.provider == "codex" and S["mode"] == "study" and len(self.pack.labs) == 2:
+            extra.append(self.pack.bundle(1 - self.pack.active))
+        info = await self.engine.apply(extra)
         await bus.emit("engine", self.engine_info(extra=info))
+        if self.engine.state.provider == "codex":
+            key = self.engine.ctx.title
+            asyncio.create_task(self._notify_ready(key, self.engine.warmups[key]))
+        return info
+
+    async def _notify_ready(self, key, task):
+        await task
+        if self.engine.ctx.title == key and self.engine.warmups.get(key) is task:
+            session = self.engine.sessions[key]
+            self.engine.state.warm_error = session.error
+            self.engine.state.warm = session.thread is not None
+            await bus.emit("engine", self.engine_info())
 
     def context_info(self) -> dict:
         return {"mode": S["mode"], "pack": self.pack.info(), "title": self.engine.ctx.title,
@@ -366,6 +384,10 @@ class App:
             logger.error(f"Ответ не получен: {e}")
             await bus.emit("answer_error", {"id": item["id"], "message": str(e)[:300]})
 
+        finally:
+            if self.engine.state.provider == "codex":
+                await bus.emit("engine", self.engine_info())
+
     def _log(self, text: str):
         if not self.session_file:
             self.session_file = SESSIONS_DIR / f"{datetime.now():%Y-%m-%d_%H-%M}.md"
@@ -413,6 +435,7 @@ async def lifespan(app: FastAPI):
         await A.stop_listening()
     except Exception:
         pass
+    await A.engine.close_codex()
     await A.cc.shutdown()
 
 
@@ -567,8 +590,7 @@ async def set_model(request: Request):
         return JSONResponse({"ok": False, "message": str(e)}, status_code=400)
     S["model"] = A.engine.state.model
     save_settings()
-    info = await A.engine.apply()
-    await bus.emit("engine", A.engine_info(extra=info))
+    info = await A.apply_engine()
     return {"ok": True, **A.engine_info(extra=info)}
 
 
@@ -584,7 +606,7 @@ async def set_keys(request: Request):
     if "deepgram" in body and body["deepgram"].strip():
         A.deepgram_key = body["deepgram"].strip()
         write_env_key("DEEPGRAM_API_KEY", A.deepgram_key)
-    info = await A.engine.apply()
+    info = await A.apply_engine()
     test = await A.engine.selftest() if A.engine.anthropic_key else {}
     await bus.emit("engine", A.engine_info(extra={**info, "selftest": test}))
     return {"ok": True, "selftest": test, "prewarm": info}
@@ -667,9 +689,15 @@ async def open_privacy():
 
 @app.post("/reset")
 async def reset():
+    await cancel()
+    await asyncio.gather(*A.gen_tasks.values(), return_exceptions=True)
     A.turns.reset()
     A.answers.clear()
     await bus.emit("reset", {})
+    if A.engine.state.provider == "codex":
+        await A.engine.close_codex()
+        A.engine.state.warm = False
+        await A.apply_engine()
     return {"ok": True}
 
 

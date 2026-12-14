@@ -131,11 +131,12 @@ class StudyPack:
         self.active = 0 if labs else -1
         logger.info(f"Пакет загружен: {folder}, работ: {len(labs)}, общая часть: {len(self.common)} симв.")
 
-    def bundle(self) -> ContextBundle:
-        if not (0 <= self.active < len(self.labs)):
+    def bundle(self, index: int | None = None) -> ContextBundle:
+        index = self.active if index is None else index
+        if not (0 <= index < len(self.labs)):
             return ContextBundle(mode="study", title="", text=self.common)
-        lab = self.labs[self.active]
-        others = [l.name for i, l in enumerate(self.labs) if i != self.active]
+        lab = self.labs[index]
+        others = [l.name for i, l in enumerate(self.labs) if i != index]
         text = (f"СЕЙЧАС ЗАЩИЩАЕТСЯ РАБОТА: {lab.name}"
                 + (f" (другие работы этой КТ: {', '.join(others)} — если спросят про них, ответь кратко по общей части)" if others else "")
                 + f"\n\n{lab.text}")

@@ -473,9 +473,12 @@ sounddevice (микрофон) ────┘   (nova-3, ru)     (конец р
 | `deepgram_stream.py` | WebSocket Nova-3 ru: interim / final / UtteranceEnd, KeepAlive, переподключение |
 | `turns.py` | Реплика преподавателя копится до речи студента; ответ по паузе 0,7–1,1 с или UtteranceEnd; фильтр «угу/так»; режим «только вопросы» (`is_request`); продолжение реплики → continuation (дополнение); эхо-фильтр |
 | `answer_engine.py` | Промпты (учёба/собес), формат «Скажи + Если уточнят», цепочка провайдеров с фолбэком |
+| `codex_engine.py` | Codex CLI через stdio JSON-RPC, временный диалог на работу, поток `item/agentMessage/delta`, отмена через `turn/interrupt` |
 | `cc_engine.py` | Пул `claude -p --input-format stream-json` с системным промптом-файлом, обновление после 20 вопросов |
 | `context_pack.py` | Папка предмета → работы (подпапки) + `_common.md`; режим собеседования — profile/job |
 | `static/ui.html` | Интерфейс: индикаторы звука/распознавания/модели, ответ крупно, чат, история, настройки |
+
+Для Codex нужен вход через `codex login`. В настройках доступны GPT-6.2 Sol, GPT-6.3 Astra и GPT-6 Luna с уровнем рассуждения low. При выборе Codex бэкенд передаёт материалы в первом запросе и сохраняет контекст до сброса или смены модели. Для пакета из двух работ оба диалога прогреваются параллельно. Зелёный индикатор показывает готовность выбранной работы. При ошибке Codex интерфейс выводит сообщение, сменить провайдера можно в настройках.
 
 API: `/events` (SSE), `/state`, `/listen/{start,stop,toggle,restart}`, `/ask`, `/cancel`, `/screenshot`, `/lab`, `/mode`,
 `/model`, `/keys`, `/selftest`, `/pack`, `/settings`, `/audio/test`, `/open-privacy`, `/reset`, `/debug/inject` (тест без Zoom).

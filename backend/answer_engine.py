@@ -36,8 +36,10 @@ ANTHROPIC_MODELS = {
 }
 # Отдельный идентификатор сохраняет выбор Luna через подписку Codex в старых настройках.
 LUNA_API = "openai:gpt-6-luna"
+LUNA_FAST_API = "openai:gpt-6-luna:fast"
 OPENAI_MODELS = {
-    LUNA_API: "GPT-6 Luna (API) — быстрый",
+    LUNA_FAST_API: "GPT-6 Luna Fast (API) — ускоренный",
+    LUNA_API: "GPT-6 Luna Standard (API) — обычный",
     "gpt-4.1-mini": "GPT-4.1 mini — OpenAI API, быстрый",
     "gpt-4.1": "GPT-4.1 — OpenAI API",
 }
@@ -434,12 +436,14 @@ class AnswerEngine:
         raise last_err or RuntimeError("Claude: запрос отклонён")
 
     async def _stream_openai(self, model: str, user_text: str, screenshot_b64: str | None):
-        if model == LUNA_API:
+        if model in (LUNA_API, LUNA_FAST_API):
+            tier = "fast" if model == LUNA_FAST_API else "default"
             content = [{"type": "input_text", "text": user_text}]
             if screenshot_b64:
                 content.append({"type": "input_image", "image_url": f"data:image/jpeg;base64,{screenshot_b64}"})
             stream = await self._openai.responses.create(
-                model=model.removeprefix("openai:"),
+                model="gpt-6-luna",
+                service_tier=tier,
                 instructions=self._system_plain(),
                 input=[{"role": "user", "content": content}],
                 reasoning={"effort": "none"},
@@ -453,6 +457,8 @@ class AnswerEngine:
                     if event.type == "response.output_text.delta" and event.delta:
                         received = True
                         yield event.delta
+                    elif event.type == "response.completed":
+                        logger.info("Luna API: requested=%s service_tier=%s", tier, event.response.service_tier)
                     elif event.type == "response.failed":
                         raise RuntimeError("OpenAI не удалось сформировать ответ")
                     elif event.type == "error":

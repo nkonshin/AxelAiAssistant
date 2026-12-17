@@ -34,7 +34,10 @@ ANTHROPIC_MODELS = {
     "claude-haiku-5-5": "Claude Haiku 5.5 — быстрый",
     "claude-sonnet-5-5": "Claude Sonnet 5.5 — умнее, чуть медленнее",
 }
+# Отдельный идентификатор сохраняет выбор Luna через подписку Codex в старых настройках.
+LUNA_API = "openai:gpt-6-luna"
 OPENAI_MODELS = {
+    LUNA_API: "GPT-6 Luna (API) — быстрый",
     "gpt-4.1-mini": "GPT-4.1 mini — OpenAI API, быстрый",
     "gpt-4.1": "GPT-4.1 — OpenAI API",
 }
@@ -110,7 +113,7 @@ class AnswerEngine:
         self._build_clients()
         self.ctx = ContextBundle()
         if self.openai_key:
-            prov, model = "openai", "gpt-4.1-mini"
+            prov, model = "openai", LUNA_API
         elif self.anthropic_key:
             prov, model = "anthropic", "claude-haiku-5-5"
         elif self.codex_available:
@@ -392,7 +395,7 @@ class AnswerEngine:
             async for ch in self.cc.stream(user_text, screenshot_b64):
                 yield ch
         elif prov == "openai":
-            model = self.state.model if self.state.model in OPENAI_MODELS else "gpt-4.1-mini"
+            model = self.state.model if self.state.model in OPENAI_MODELS else LUNA_API
             async for ch in self._stream_openai(model, user_text, screenshot_b64):
                 yield ch
 
@@ -431,6 +434,33 @@ class AnswerEngine:
         raise last_err or RuntimeError("Claude: запрос отклонён")
 
     async def _stream_openai(self, model: str, user_text: str, screenshot_b64: str | None):
+        if model == LUNA_API:
+            content = [{"type": "input_text", "text": user_text}]
+            if screenshot_b64:
+                content.append({"type": "input_image", "image_url": f"data:image/jpeg;base64,{screenshot_b64}"})
+            stream = await self._openai.responses.create(
+                model=model.removeprefix("openai:"),
+                instructions=self._system_plain(),
+                input=[{"role": "user", "content": content}],
+                reasoning={"effort": "none"},
+                max_output_tokens=MAX_ANSWER_TOKENS,
+                store=False,
+                stream=True,
+            )
+            received = False
+            async with stream:
+                async for event in stream:
+                    if event.type == "response.output_text.delta" and event.delta:
+                        received = True
+                        yield event.delta
+                    elif event.type == "response.failed":
+                        raise RuntimeError("OpenAI не удалось сформировать ответ")
+                    elif event.type == "error":
+                        raise RuntimeError("Ошибка потока OpenAI")
+            if not received:
+                raise RuntimeError("Пустой ответ модели")
+            return
+
         if screenshot_b64:
             user_content = [
                 {"type": "text", "text": user_text},

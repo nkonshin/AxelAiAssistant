@@ -6,7 +6,7 @@
 - anthropic — Claude через официальный SDK (Haiku 5.5 по умолчанию, Sonnet 5.5 — «умнее»).
   Контекст кладётся во второй блок system с cache_control (TTL 1 час) и прогревается
   запросом max_tokens=0, поэтому первый токен приходит быстро даже на 50–60 тыс. токенов контекста.
-- openai — запасной вариант (gpt-4.1-mini): если ключа Anthropic нет или Claude недоступен.
+- openai — прямой потоковый запрос через OpenAI API.
 
 В режиме API каждый запрос одноходовый: в user-сообщении — последние реплики разговора и текущий вопрос,
 поэтому кэш system-префикса никогда не сбивается историей.
@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import AsyncGenerator, Optional
 
 import anthropic
+import openai
 from openai import AsyncOpenAI
 
 from codex_engine import CODEX_MODELS, CodexSession
@@ -34,8 +35,8 @@ ANTHROPIC_MODELS = {
     "claude-sonnet-5-5": "Claude Sonnet 5.5 — умнее, чуть медленнее",
 }
 OPENAI_MODELS = {
-    "gpt-4.1-mini": "GPT-4.1 mini — запасной, быстрый",
-    "gpt-4.1": "GPT-4.1 — запасной, умнее",
+    "gpt-4.1-mini": "GPT-4.1 mini — OpenAI API, быстрый",
+    "gpt-4.1": "GPT-4.1 — OpenAI API",
 }
 MAX_ANSWER_TOKENS = 700
 
@@ -108,14 +109,14 @@ class AnswerEngine:
         self._openai: AsyncOpenAI | None = None
         self._build_clients()
         self.ctx = ContextBundle()
-        if self.anthropic_key:
+        if self.openai_key:
+            prov, model = "openai", "gpt-4.1-mini"
+        elif self.anthropic_key:
             prov, model = "anthropic", "claude-haiku-5-5"
         elif self.codex_available:
             prov, model = "codex", "gpt-6.2-sol"
         elif self.cc and self.cc.available:
             prov, model = "claude-code", "cc-haiku"
-        elif self.openai_key:
-            prov, model = "openai", "gpt-4.1-mini"
         else:
             prov, model = "none", ""
         self.state = EngineState(provider=prov, model=model)
@@ -134,7 +135,9 @@ class AnswerEngine:
                 max_retries=1,
             )
         if self.openai_key:
-            self._openai = AsyncOpenAI(api_key=self.openai_key, timeout=60.0, max_retries=1)
+            self._openai = AsyncOpenAI(
+                api_key=self.openai_key, base_url="https://api.openai.com/v1", timeout=30.0, max_retries=1,
+            )
 
     def set_keys(self, anthropic_key: str | None = None, openai_key: str | None = None):
         if anthropic_key is not None:
@@ -261,6 +264,13 @@ class AnswerEngine:
                     self.warmups[key] = asyncio.create_task(self._warm_codex(session))
             return {"status": "starting", "provider": "codex"}
         await self.close_codex()
+        if self.state.provider == "openai":
+            if self.cc and self.cc.workers:
+                await self.cc.shutdown()
+            self.state.warm = self._openai is not None
+            if not self.state.warm:
+                self.state.warm_error = "Отсутствует ключ OpenAI API"
+            return {"status": "ok" if self.state.warm else "error", "provider": "openai"}
         if self.cc and self.cc.available:
             cc_model = self.state.model if self.state.model in CC_MODELS else "cc-haiku"
             # пул подписки держим тёплым всегда: он же запасной вариант для API
@@ -321,9 +331,11 @@ class AnswerEngine:
         """Поток текста ответа. Если провайдер упал до первого токена — пробуем следующий."""
         user_text = self.build_user_text(question, dialogue, previous_hint, note)
         chain = [self.state.provider] + [p for p in ("claude-code", "anthropic", "openai") if p != self.state.provider]
-        if self.state.provider == "codex":
-            chain = ["codex"]
+        if self.state.provider in ("codex", "openai"):
+            chain = [self.state.provider]
         chain = [p for p in chain if self._provider_ready(p)]
+        if not chain and self.state.provider == "openai":
+            raise RuntimeError("Отсутствует ключ OpenAI API")
         if not chain and self.state.provider == "codex":
             raise RuntimeError("Установи Codex CLI и выполни codex login")
         if not chain:
@@ -346,7 +358,7 @@ class AnswerEngine:
                 raise
             except Exception as e:
                 last_msg = _human_error(prov, e)
-                logger.error(f"Провайдер {prov} упал: {e}")
+                logger.error("Ошибка провайдера: %s", last_msg)
                 self.state.notes.append(last_msg)
                 if got_first:
                     raise RuntimeError(last_msg) from e
@@ -434,9 +446,14 @@ class AnswerEngine:
             temperature=0.3,
             stream=True,
         )
-        async for chunk in stream:
-            if chunk.choices and chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
+        received = False
+        async with stream:
+            async for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    received = True
+                    yield chunk.choices[0].delta.content
+        if not received:
+            raise RuntimeError("Пустой ответ модели")
 
     async def selftest(self) -> dict:
         """Короткий живой запрос: проверить ключ и замерить задержку."""
@@ -456,6 +473,12 @@ def _human_error(provider: str, e: Exception | None) -> str:
     name = {"anthropic": "Claude API", "openai": "OpenAI", "claude-code": "Claude (подписка)"}.get(provider, provider)
     if e is None:
         return f"{name}: неизвестная ошибка"
+    if isinstance(e, openai.APIStatusError):
+        reasons = {401: "проверь ключ API", 403: "проверь доступ проекта к модели",
+                   404: "модель недоступна", 429: "проверь баланс API и лимиты запросов"}
+        return f"{name}: {reasons.get(e.status_code, f'ошибка HTTP {e.status_code}')}"
+    if isinstance(e, openai.APIConnectionError):
+        return f"{name}: нет соединения с API"
     if isinstance(e, anthropic.AuthenticationError):
         return f"{name}: ключ API не принят — проверь ключ в настройках"
     if isinstance(e, anthropic.PermissionDeniedError):

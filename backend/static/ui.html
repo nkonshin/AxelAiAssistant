@@ -140,7 +140,7 @@ kbd{font:12px ui-monospace,Menlo,monospace;background:#2a2f35;border:1px solid #
   <div class="small" id="engineInfo"></div>
   <div class="row"><button id="btnSelftest">Проверить модель</button></div>
   <div class="row"><input id="keyAnth" type="password" placeholder="Ключ Anthropic API (необязательно)" style="flex:1"><button id="btnKey">Сохранить</button></div>
-  <div class="small">Codex использует вход через ChatGPT (codex login). Для быстрых ответов выбери GPT-6.2 Sol и дождись зелёного индикатора.</div>
+  <div class="small">GPT-4.1 mini и GPT-4.1 используют OpenAI API. Модели Codex используют подписку ChatGPT.</div>
 
   <h3>Звук</h3>
   <div class="row"><label>Голос преподавателя:</label>
@@ -285,7 +285,7 @@ function renderStatus(){
   if(En.provider==='none'){ llmDot='err'; llmLbl='Нет модели'; }
   else if(En.provider==='codex'){ llmDot=En.warm?'ok':(En.warm_error?'err':'warn'); if(llmDot==='warn') llmLbl+=' (прогрев…)'; }
   else if(En.provider==='claude-code'){ llmDot = cc.ready>0?'ok':(cc.error?'err':'warn'); if(!cc.ready && !cc.error) llmLbl+=' (запуск…)'; }
-  else if(En.provider==='anthropic'){ llmDot = En.warm?'ok':(En.warm_error?'err':'warn'); }
+  else if(En.provider==='anthropic' || En.provider==='openai'){ llmDot = En.warm?'ok':(En.warm_error?'err':'warn'); }
   else llmDot='ok';
   if(En.ttft) llmLbl+=` · ${En.ttft.toFixed(1)} с`;
   $('dotLlm').className='dot '+llmDot; $('lblLlm').textContent=llmLbl;
@@ -299,6 +299,7 @@ function renderStatus(){
   else labs.forEach((l,i)=>{ const b=document.createElement('button'); b.textContent=l.name; b.title='⌃⇧'+(i+1); if(i===C.pack.active) b.className='on'; b.onclick=()=>post('/lab',{index:i}); box.appendChild(b); });
   // баннеры
   const bn=[];
+  if(En.provider==='openai' && En.warm_error) bn.push(['err',esc(En.warm_error),'']);
   if(En.provider==='codex' && En.warm_error) bn.push(['err','Codex: '+esc(En.warm_error),'']);
   if(En.provider==='none') bn.push(['err','Нет модели для ответов. Войди в Codex (codex login), Claude Code (в Терминале: <kbd>claude</kbd> → /login) или вставь ключ Anthropic в ⚙.','']);
   if(En.provider==='claude-code' && cc.error && !cc.ready) bn.push(['err','Claude Code не запустился: '+esc(cc.error)+'. Проверь вход: в Терминале <kbd>claude</kbd> → /login.','']);
@@ -314,7 +315,7 @@ function renderStatus(){
   // настройки
   $('modeStudy').classList.toggle('on',C.mode!=='interview'); $('modeInterview').classList.toggle('on',C.mode==='interview');
   const sel=$('modelSel'); if(!sel.matches(':focus')){ sel.innerHTML=''; (En.models||[]).forEach(x=>{ const o=document.createElement('option'); o.value=x.id; o.textContent=x.label+(x.available?'':' — недоступна'); o.disabled=!x.available; if(x.id===En.model) o.selected=true; sel.appendChild(o); }); }
-  $('engineInfo').textContent = `Сейчас: ${En.provider||'—'} / ${En.model||'—'}` + (En.ttft?` · последний ответ начался через ${En.ttft.toFixed(2)} с`:'') + (En.has_anthropic_key?' · ключ API сохранён':'');
+  $('engineInfo').textContent = `Сейчас: ${En.provider||'—'} / ${En.model||'—'}` + (En.ttft?` · последний ответ начался через ${En.ttft.toFixed(2)} с`:'') + (En.provider==='openai' && En.has_openai_key?' · ключ OpenAI подключён':'') + (En.provider==='anthropic' && En.has_anthropic_key?' · ключ Anthropic подключён':'');
   $('sysSel').value = Se.system_source||'tap';
   $('autoChk').checked = Se.auto!==false;
   if(!$('autoModeSel').matches(':focus')) $('autoModeSel').value = Se.auto_mode||'questions';

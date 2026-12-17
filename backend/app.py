@@ -118,7 +118,9 @@ bus = Bus()
 class App:
     def __init__(self):
         self.cc = ClaudeCodePool(size=2)
-        self.engine = AnswerEngine(os.getenv("ANTHROPIC_API_KEY"), os.getenv("OPENAI_API_KEY"), self.cc)
+        key_file = HOME / "openai.key"
+        openai_key = key_file.read_text(encoding="utf-8").strip() if key_file.exists() else os.getenv("OPENAI_API_KEY")
+        self.engine = AnswerEngine(os.getenv("ANTHROPIC_API_KEY"), openai_key, self.cc)
         self.pack = StudyPack()
         self.turns = TurnManager(self.on_trigger, bus.emit)
         self.listening = False
@@ -182,6 +184,7 @@ class App:
         st = self.engine.state
         return {"provider": st.provider, "model": st.model, "ttft": st.last_ttft, "total": st.last_total,
                 "warm": st.warm, "warm_error": st.warm_error, "cc": self.cc.status(),
+                "has_openai_key": bool(self.engine.openai_key),
                 "has_anthropic_key": bool(self.engine.anthropic_key),
                 "models": self.engine.available_models(), "extra": extra or {}}
 
